@@ -6,15 +6,17 @@ using namespace Qt::Literals::StringLiterals;
 
 int main(int argc, char *argv[])
 {
-    QApplication app(argc, argv);
-    QCoreApplication::setOrganizationName("Jose M."_L1);
-    QCoreApplication::setApplicationName("clipper"_L1);
-    QCoreApplication::setApplicationVersion("1.0.0"_L1);
+	QApplication app(argc, argv);
+	QCoreApplication::setOrganizationName("Jose M."_L1);
+	QCoreApplication::setApplicationName("xanimated"_L1);
+	QCoreApplication::setApplicationVersion("1.0.0"_L1);
 
-    QWidget window;
-    window.resize(200, 200);
-    window.show();
-    window.setWindowTitle(QApplication::translate("clipper", "Clipper"));
+	// auto const rec = QApplication::desktop()->screenGeometry();
 
-    return app.exec();
+	QWidget window;
+	window.resize(200, 200);
+	window.show();
+	window.setWindowTitle(QApplication::translate("xanimated", "xanimated"));
+
+	return app.exec();
 }
