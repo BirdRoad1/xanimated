@@ -8,7 +8,7 @@ set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 
 add_executable(xanimated src/main.cpp)
 # find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
-target_link_libraries(xanimated PRIVATE X11 GL avutil avformat avcodec swscale GLEW)
+target_link_libraries(xanimated PRIVATE X11 GL avutil avformat avcodec swscale GLEW Xrandr)
 
 target_compile_options(xanimated PRIVATE
     -ffunction-sections

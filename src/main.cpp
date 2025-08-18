@@ -4,6 +4,9 @@
 #include <GL/gl.h>
 #include <thread>
 #include <chrono>
+#include <X11/Xlib.h>
+#include <X11/extensions/Xrandr.h>
+
 extern "C"
 {
 #include <libavformat/avformat.h>
@@ -17,7 +20,7 @@ extern "C"
 
 // TODO: rebuild ffmpeg and strip unused stuff for lower RAM usage
 
-void load_and_render_video(Display *display, const Window &window)
+void load_and_render_video(Display *display, const Window &window, int width, int height)
 {
 	AVFormatContext *context = NULL;
 	AVDictionary *options = NULL;
@@ -126,7 +129,7 @@ void main()
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 	glBindTexture(GL_TEXTURE_2D, rgbTexture);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 1920, 1080, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
 
 	// Get uniform locations once
 	GLint yLoc = glGetUniformLocation(program, "rgb");
@@ -147,8 +150,8 @@ void main()
 			auto *rgbFrame = av_frame_alloc();
 
 			rgbFrame->format = AV_PIX_FMT_RGB24;
-			rgbFrame->width = 1920;
-			rgbFrame->height = 1080;
+			rgbFrame->width = width;
+			rgbFrame->height = height;
 			av_frame_get_buffer(rgbFrame, 32);
 
 			++packetsCnt;
@@ -196,16 +199,16 @@ void main()
 			enum AVPixelFormat pix_fmt = AV_PIX_FMT_RGB24;
 			// TODO: dynamic height/width
 			// TODO: multi-monitor support
-			auto *swsContext = sws_getContext(codecCtx->width, codecCtx->height, codecCtx->pix_fmt, 1920, 1080, AV_PIX_FMT_RGB24, SWS_BICUBIC, NULL, NULL, NULL);
+			auto *swsContext = sws_getContext(codecCtx->width, codecCtx->height, codecCtx->pix_fmt, width, height, AV_PIX_FMT_RGB24, SWS_BICUBIC, NULL, NULL, NULL);
 			int height = sws_scale(swsContext, frame->data, frame->linesize, 0, codecCtx->height,
 								   rgbFrame->data, rgbFrame->linesize);
-			printf("%d\n\n", rgbFrame->width);
+
 			uint8_t *rgbArr = rgbFrame->data[0];
 			sws_freeContext(swsContext);
 
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, rgbTexture);
-			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1920, 1080, GL_RGB, GL_UNSIGNED_BYTE, rgbArr);
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rgbArr);
 
 			glUseProgram(program);
 
@@ -232,12 +235,25 @@ void main()
 
 int main(int argc, char *argv[])
 {
+	int iMonitor = 0;
+	if (argc > 1)
+	{
+		// First arg is monitor index
+		iMonitor = atoi(argv[1]);
+	}
+
+	printf("Using monitor %d\n", iMonitor);
+
 	Display *display = XOpenDisplay(NULL);
 	if (display == NULL)
 	{
 		fprintf(stderr, "Failed to initialize display");
 		return EXIT_FAILURE;
 	}
+
+	int screen = DefaultScreen(display);
+	int width = DisplayWidth(display, screen);
+	int height = DisplayHeight(display, screen);
 
 	Window rootWindow = DefaultRootWindow(display);
 	if (rootWindow == None)
@@ -247,9 +263,21 @@ int main(int argc, char *argv[])
 		return EXIT_FAILURE;
 	}
 
+	int nmonitors;
+	XRRMonitorInfo *monitors = XRRGetMonitors(display, rootWindow, True, &nmonitors);
+
+	if (iMonitor > nmonitors - 1)
+	{
+		printf("Monitor %d unavailable. Available monitors: %d\n", iMonitor, nmonitors);
+		return EXIT_FAILURE;
+	}
+
+	const XRRMonitorInfo &monitorInfo = monitors[iMonitor];
+
 	XSetWindowAttributes attrs = {};
 	attrs.override_redirect = true;
-	Window window = XCreateWindow(display, rootWindow, 0, 0, 1920, 1080, 0, CopyFromParent, InputOutput, CopyFromParent, CWOverrideRedirect, &attrs);
+
+	Window window = XCreateWindow(display, rootWindow, monitorInfo.x, monitorInfo.y, monitorInfo.width, monitorInfo.height, 0, CopyFromParent, InputOutput, CopyFromParent, CWOverrideRedirect, &attrs);
 
 	XStoreName(display, window, "xanimated");
 	XLowerWindow(display, window);
@@ -270,7 +298,7 @@ int main(int argc, char *argv[])
 
 	glClearColor(0.15, 0.15, 0.15, 1.0);
 	glClear(GL_COLOR_BUFFER_BIT);
-	load_and_render_video(display, window);
+	load_and_render_video(display, window, monitorInfo.width, monitorInfo.height);
 
 	return 0;
 }
