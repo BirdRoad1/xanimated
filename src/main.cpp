@@ -6,6 +6,7 @@
 #include <chrono>
 #include <X11/Xlib.h>
 #include <X11/extensions/Xrandr.h>
+#include "shaders.h"
 
 extern "C"
 {
@@ -19,18 +20,17 @@ extern "C"
 
 #define SPEED_FACTOR 1
 
-// TODO: rebuild ffmpeg and strip unused stuff for lower RAM usage
-
-void load_and_render_video(Display *display, const Window &window, int width, int height)
+void load_and_render_video(Display *display, const Window &window, const char *wallpaperFile, int width, int height)
 {
 	AVFormatContext *context = NULL;
 	AVDictionary *options = NULL;
 
-	int result = avformat_open_input(&context, "./wallpaper.mp4", nullptr, &options);
+	int result = avformat_open_input(&context, wallpaperFile, nullptr, &options);
 
 	if (result != 0)
 	{
-		printf("Failed to load file: %s\n", av_err2str(result));
+		printf("Failed to load file %s: %s\n", wallpaperFile, av_err2str(result));
+		return;
 	}
 
 	if (avformat_find_stream_info(context, NULL) < 0)
@@ -74,57 +74,8 @@ void load_and_render_video(Display *display, const Window &window, int width, in
 	GLuint rgbTexture;
 	glGenTextures(1, &rgbTexture);
 
-	const char *vertexShaderSource = R"hlsl(
-#version 330 core
-
-void main()
-{
-	if (gl_VertexID == 1) {
-		gl_Position = vec4(-4, 4, 0, 1.0);
-		} else if (gl_VertexID == 2) {
-		gl_Position = vec4(-4, -4, 0, 1.0);
-	} else {
-		gl_Position = vec4(4, 0, 0, 1.0);
-	}
-}
-	)hlsl";
-
-	unsigned int vertexShader;
-	vertexShader = glCreateShader(GL_VERTEX_SHADER);
-
-	glShaderSource(vertexShader, 1, &vertexShaderSource, NULL);
-	glCompileShader(vertexShader);
-
-	// fragment shader
-	const char *fragShaderSource = R"hlsl(
-#version 400
-
-uniform sampler2D rgb;
-
-void main()
-{
-	ivec2 size = textureSize(rgb, 0);
- 	ivec2 ij = ivec2(gl_FragCoord.x, size.y - gl_FragCoord.y);
- 	vec4 pixelRGB = texelFetch(rgb, clamp(ij, ivec2(0), size), 0);
-
-	gl_FragColor = vec4(pixelRGB.x, pixelRGB.y, pixelRGB.z, 1.0);
-}
-
-)hlsl";
-
-	unsigned int fragShader;
-	fragShader = glCreateShader(GL_FRAGMENT_SHADER);
-
-	glShaderSource(fragShader, 1, &fragShaderSource, NULL);
-	glCompileShader(fragShader);
-
-	int program = glCreateProgram();
-	glAttachShader(program, vertexShader);
-	glAttachShader(program, fragShader);
-	glLinkProgram(program);
-
-	glDeleteShader(vertexShader);
-	glDeleteShader(fragShader);
+	Shaders shaders;
+	auto shadersProgram = shaders.getProgram();
 
 	// Setup Y texture
 	glBindTexture(GL_TEXTURE_2D, rgbTexture);
@@ -137,7 +88,7 @@ void main()
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
 
 	// Get uniform locations once
-	GLint yLoc = glGetUniformLocation(program, "rgb");
+	GLint yLoc = glGetUniformLocation(shadersProgram, "rgb");
 
 	while (true)
 	{
@@ -213,7 +164,7 @@ void main()
 			glBindTexture(GL_TEXTURE_2D, rgbTexture);
 			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rgbArr);
 
-			glUseProgram(program);
+			glUseProgram(shadersProgram);
 
 			glDrawArrays(GL_TRIANGLES, 0, 3);
 			glXSwapBuffers(display, window);
@@ -232,13 +183,34 @@ void main()
 	avcodec_close(codecCtx);
 }
 
+Window create_window(Display *display, const Window &rootWindow, const XRRMonitorInfo &monitorInfo)
+{
+	XSetWindowAttributes attrs = {};
+	attrs.override_redirect = true;
+
+	Window window = XCreateWindow(display, rootWindow, monitorInfo.x, monitorInfo.y, monitorInfo.width, monitorInfo.height, 0, CopyFromParent, InputOutput, CopyFromParent, CWOverrideRedirect, &attrs);
+
+	XStoreName(display, window, "xanimated");
+	XLowerWindow(display, window);
+	XMapWindow(display, window);
+
+	return window;
+}
+
 int main(int argc, char *argv[])
 {
-	int iMonitor = 0;
-	if (argc > 1)
+	if (argc < 2)
 	{
-		// First arg is monitor index
-		iMonitor = atoi(argv[1]);
+		printf("Usage: xanimated FILE [monitor]\n");
+		return EXIT_FAILURE;
+	}
+
+	const char *wallpaperFile = argv[1];
+	int iMonitor = 0;
+
+	if (argc >= 3)
+	{
+		iMonitor = atoi(argv[2]);
 	}
 
 	printf("Using monitor %d\n", iMonitor);
@@ -250,11 +222,7 @@ int main(int argc, char *argv[])
 		return EXIT_FAILURE;
 	}
 
-	int screen = DefaultScreen(display);
-	int width = DisplayWidth(display, screen);
-	int height = DisplayHeight(display, screen);
-
-	Window rootWindow = DefaultRootWindow(display);
+	const Window &rootWindow = DefaultRootWindow(display);
 	if (rootWindow == None)
 	{
 		fprintf(stderr, "No root window found");
@@ -273,16 +241,9 @@ int main(int argc, char *argv[])
 
 	const XRRMonitorInfo &monitorInfo = monitors[iMonitor];
 
-	XSetWindowAttributes attrs = {};
-	attrs.override_redirect = true;
+	Window window = create_window(display, rootWindow, monitorInfo);
 
-	Window window = XCreateWindow(display, rootWindow, monitorInfo.x, monitorInfo.y, monitorInfo.width, monitorInfo.height, 0, CopyFromParent, InputOutput, CopyFromParent, CWOverrideRedirect, &attrs);
-
-	XStoreName(display, window, "xanimated");
-	XLowerWindow(display, window);
-	XMapWindow(display, window);
-
-	int attribs[] = {GLX_RGBA, GLX_DEPTH_SIZE, 24, GLX_DOUBLEBUFFER, None};
+	int attribs[] = {GLX_RGBA, GLX_DEPTH_SIZE, 12, GLX_DOUBLEBUFFER, None};
 	XVisualInfo *visual = glXChooseVisual(display, 0, attribs);
 
 	GLXContext gl_context = glXCreateContext(display, visual, 0, True);
@@ -297,7 +258,7 @@ int main(int argc, char *argv[])
 
 	glClearColor(0.15, 0.15, 0.15, 1.0);
 	glClear(GL_COLOR_BUFFER_BIT);
-	load_and_render_video(display, window, monitorInfo.width, monitorInfo.height);
+	load_and_render_video(display, window, wallpaperFile, monitorInfo.width, monitorInfo.height);
 
 	return 0;
 }
