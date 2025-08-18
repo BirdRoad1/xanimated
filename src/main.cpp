@@ -16,7 +16,8 @@ extern "C"
 }
 
 #include "av_err2str_fix.h"
-#define FPS 144
+
+#define SPEED_FACTOR 1
 
 // TODO: rebuild ffmpeg and strip unused stuff for lower RAM usage
 
@@ -59,6 +60,10 @@ void load_and_render_video(Display *display, const Window &window, int width, in
 		printf("Failed to open codec\n");
 		return;
 	}
+
+	double fps = av_q2d(context->streams[video_stream]->r_frame_rate);
+	fps *= SPEED_FACTOR;
+	printf("FPS: %f\n", fps);
 
 	// OpenGL requires a VAO
 	GLuint VAO;
@@ -219,11 +224,7 @@ void main()
 			av_frame_free(&frame);
 			av_frame_free(&rgbFrame);
 
-			std::this_thread::sleep_for(std::chrono::milliseconds((int)(1.0 / FPS * 1000)));
-			if (packetsCnt % FPS == 0)
-			{
-				printf("Did read a second %d\n", time(NULL) - start);
-			}
+			std::this_thread::sleep_for(std::chrono::milliseconds((int)(1000.0 / fps)));
 		} while (readResult == 0);
 
 		av_seek_frame(context, -1, 0, AVSEEK_FLAG_BACKWARD);
