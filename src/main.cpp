@@ -63,7 +63,7 @@ void load_and_render_video(Display *display, const Window &window, int width, in
 
 	double fps = av_q2d(context->streams[video_stream]->r_frame_rate);
 	fps *= SPEED_FACTOR;
-	printf("FPS: %f\n", fps);
+	printf("FPS: %.2f\n", fps);
 
 	// OpenGL requires a VAO
 	GLuint VAO;
@@ -202,8 +202,6 @@ void main()
 
 			// render the frame
 			enum AVPixelFormat pix_fmt = AV_PIX_FMT_RGB24;
-			// TODO: dynamic height/width
-			// TODO: multi-monitor support
 			auto *swsContext = sws_getContext(codecCtx->width, codecCtx->height, codecCtx->pix_fmt, width, height, AV_PIX_FMT_RGB24, SWS_BICUBIC, NULL, NULL, NULL);
 			int height = sws_scale(swsContext, frame->data, frame->linesize, 0, codecCtx->height,
 								   rgbFrame->data, rgbFrame->linesize);
