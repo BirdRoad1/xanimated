@@ -101,14 +101,13 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 	glGenVertexArrays(1, &VAO);
 	glBindVertexArray(VAO);
 
-	// OpenGL stuff
 	GLuint rgbTexture;
 	glGenTextures(1, &rgbTexture);
 
 	Shaders shaders;
 	auto shadersProgram = shaders.getProgram();
 
-	// Open DRM device for VAAPI (usually /dev/dri/renderD128)
+	// open DRM device for VAAPI (usually /dev/dri/renderD128)
 	int drm_fd = open("/dev/dri/renderD128", O_RDWR);
 	if (drm_fd < 0)
 	{
@@ -139,7 +138,6 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 	glBindTexture(GL_TEXTURE_2D, rgbTexture);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
 
-	// Get uniform locations once
 	GLint yLoc = glGetUniformLocation(shadersProgram, "rgb");
 	SwsContext *swsContext = NULL;
 
