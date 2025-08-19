@@ -7,11 +7,18 @@
 #include <X11/Xlib.h>
 #include <X11/extensions/Xrandr.h>
 #include "shaders.h"
+#include <fcntl.h>
+#include <va/va.h>
+#include <va/va_drm.h>
+#include <va/va_x11.h>
+#include <va/va_drmcommon.h>
+#include "codec.h"
 
 extern "C"
 {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
+#include <libavcodec/vaapi_decode.h>
 #include <libswscale/swscale.h>
 #include <libavutil/pixdesc.h>
 }
@@ -19,6 +26,27 @@ extern "C"
 #include "av_err2str_fix.h"
 
 #define SPEED_FACTOR 1
+
+enum AVPixelFormat vaFormatToAV(uint32_t fourcc)
+{
+	enum AVPixelFormat src_format;
+	switch (fourcc)
+	{
+	case VA_FOURCC_NV12:
+		src_format = AV_PIX_FMT_NV12;
+		break;
+	case VA_FOURCC_I420:
+		src_format = AV_PIX_FMT_YUV420P;
+		break;
+	case VA_FOURCC_P010:
+		src_format = AV_PIX_FMT_P010LE;
+		break;
+	default:
+		printf("Unknown VA format: 0x%x\n", fourcc);
+	}
+
+	return src_format;
+}
 
 void load_and_render_video(Display *display, const Window &window, const char *wallpaperFile, int width, int height)
 {
@@ -40,24 +68,27 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 	}
 
 	auto video_stream = av_find_best_stream(context, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
-	auto stream = context->streams[video_stream];
-
-	auto origin_par = context->streams[video_stream]->codecpar;
-	auto codec = avcodec_find_decoder(origin_par->codec_id);
-	auto codecCtx = avcodec_alloc_context3(codec);
-
-	if (avcodec_parameters_to_context(codecCtx, origin_par) < 0)
+	if (video_stream < 0)
 	{
-		printf("Failed to copy codec parameters to decoder context\n");
+		printf("Failed to find video stream\n");
 		return;
 	}
 
-	codecCtx->thread_count = 1;
-
-	AVDictionary *opts = NULL;
-	if (avcodec_open2(codecCtx, codec, &opts) != 0)
+	auto stream = context->streams[video_stream];
+	if (stream == nullptr)
 	{
-		printf("Failed to open codec\n");
+		printf("No stream\n");
+		return;
+	}
+
+	auto *origin_par = stream->codecpar;
+
+	Codec codecWrapper(origin_par);
+	AVCodecContext *codecCtx = codecWrapper.getCtx();
+	const AVCodec* codec = codecWrapper.getCodec();
+
+	if (codecCtx == nullptr)
+	{
 		return;
 	}
 
@@ -77,6 +108,35 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 	Shaders shaders;
 	auto shadersProgram = shaders.getProgram();
 
+	// Open DRM device for VAAPI (usually /dev/dri/renderD128)
+	int drm_fd = open("/dev/dri/renderD128", O_RDWR);
+	if (drm_fd < 0)
+	{
+		fprintf(stderr, "Failed to open DRM device\n");
+		return;
+	}
+
+	AVHWDeviceContext *hw_device_ctx1 = (AVHWDeviceContext *)codecCtx->hw_device_ctx->data;
+	AVVAAPIDeviceContext *vaapi_ctx = (AVVAAPIDeviceContext *)hw_device_ctx1->hwctx;
+	VADisplay vaDisplay = vaapi_ctx->display;
+
+	VAImageFormat format_list[1000];
+	int num_formats;
+	VAStatus status = vaQueryImageFormats(vaDisplay, format_list, &num_formats);
+
+	if (status != VA_STATUS_SUCCESS)
+	{
+		printf("Can't even query formats! Driver issue. %d\n", status);
+		return;
+	}
+
+	printf("Your driver supports %d image formats:\n", num_formats);
+	for (int i = 0; i < num_formats; i++)
+	{
+		printf("Format %d: FourCC=0x%08x, bpp=%d\n",
+			   i, format_list[i].fourcc, format_list[i].bits_per_pixel);
+	}
+
 	// Setup Y texture
 	glBindTexture(GL_TEXTURE_2D, rgbTexture);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -89,23 +149,32 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 
 	// Get uniform locations once
 	GLint yLoc = glGetUniformLocation(shadersProgram, "rgb");
+	SwsContext *swsContext = NULL;
+
+	enum AVPixelFormat outputFormat = AV_PIX_FMT_RGB24;
+
+	glUseProgram(shadersProgram);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+	glClearColor(0.15, 0.15, 0.15, 1.0);
+	glClear(GL_COLOR_BUFFER_BIT);
 
 	while (true)
 	{
-
 		time_t start = time(NULL);
 
 		AVPacket packet = {0};
 		int readResult = 0;
 		int packetsCnt = 0;
-		// TODO: separate thread for rendering and decoding
+		auto *frame = av_frame_alloc();
 
 		do
 		{
-			auto *frame = av_frame_alloc();
+			std::this_thread::sleep_for(std::chrono::milliseconds((int)(1000.0 / fps)));
+
 			auto *rgbFrame = av_frame_alloc();
 
-			rgbFrame->format = AV_PIX_FMT_RGB24;
+			rgbFrame->format = outputFormat;
 			rgbFrame->width = width;
 			rgbFrame->height = height;
 			av_frame_get_buffer(rgbFrame, 32);
@@ -115,7 +184,6 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 			if (readResult != 0)
 			{
 				av_packet_unref(&packet);
-				av_frame_free(&frame);
 				av_frame_free(&rgbFrame);
 				break;
 			}
@@ -123,64 +191,94 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 			if (packet.stream_index != video_stream)
 			{
 				av_packet_unref(&packet);
-				av_frame_free(&frame);
 				av_frame_free(&rgbFrame);
-				continue;
+				break;
 			}
 
 			if (avcodec_send_packet(codecCtx, &packet) != 0)
 			{
 				printf("Failed to send packet!\n");
 				av_packet_unref(&packet);
-				av_frame_free(&frame);
 				av_frame_free(&rgbFrame);
-				return;
+				break;
 			}
 
 			int frameRes;
 			if ((frameRes = avcodec_receive_frame(codecCtx, frame)) != 0)
 			{
 				av_packet_unref(&packet);
-				av_frame_free(&frame);
 				av_frame_free(&rgbFrame);
 				if (frameRes == AVERROR(EAGAIN))
 				{
 					continue;
 				}
 				printf("Failed to receive frame! %d\n", frameRes);
-				return;
+				break;
 			}
 
-			// render the frame
-			enum AVPixelFormat pix_fmt = AV_PIX_FMT_RGB24;
-			auto *swsContext = sws_getContext(codecCtx->width, codecCtx->height, codecCtx->pix_fmt, width, height, AV_PIX_FMT_RGB24, SWS_BICUBIC, NULL, NULL, NULL);
-			int height = sws_scale(swsContext, frame->data, frame->linesize, 0, codecCtx->height,
+			VAImageFormat format = format_list[0];
+			VASurfaceID surfaceID = (VASurfaceID)(uintptr_t)frame->data[3];
+
+			VAImage image;
+			VAStatus createStatus = vaCreateImage(vaDisplay, &format, frame->width, frame->height, &image);
+			if (createStatus != VA_STATUS_SUCCESS)
+			{
+				printf("Failed to create VA image: %d\n", createStatus);
+				break;
+			}
+
+			VAStatus deriveStatus = vaGetImage(vaDisplay, surfaceID, 0, 0, frame->width, frame->height, image.image_id);
+			if (deriveStatus != VA_STATUS_SUCCESS)
+			{
+				printf("Failed to derive VAAPI image: %d - %s\n", deriveStatus, vaErrorStr(deriveStatus));
+				break;
+			}
+
+			void *buffer;
+			status = vaMapBuffer(vaDisplay, image.buf, &buffer);
+			if (status != VA_STATUS_SUCCESS)
+			{
+				printf("Failed to map VAAPI image to buffer: %d - %s\n", deriveStatus, vaErrorStr(deriveStatus));
+				break;
+			}
+
+			uint8_t *src_data[4] = {0};
+			int src_linesize[4] = {0};
+			src_data[0] = (uint8_t *)buffer + image.offsets[0]; // Y plane
+			src_data[1] = (uint8_t *)buffer + image.offsets[1]; // UV plane
+			src_linesize[0] = image.pitches[0];
+			src_linesize[1] = image.pitches[1];
+
+			swsContext = sws_getCachedContext(swsContext, codecCtx->width, codecCtx->height, vaFormatToAV(image.format.fourcc), width, height, outputFormat, SWS_FAST_BILINEAR, NULL, NULL, NULL);
+
+			int height = sws_scale(swsContext, src_data, src_linesize, 0, codecCtx->height,
 								   rgbFrame->data, rgbFrame->linesize);
 
 			uint8_t *rgbArr = rgbFrame->data[0];
-			sws_freeContext(swsContext);
-
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, rgbTexture);
 			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rgbArr);
 
-			glUseProgram(shadersProgram);
-
 			glDrawArrays(GL_TRIANGLES, 0, 3);
 			glXSwapBuffers(display, window);
 
-			av_packet_unref(&packet);
-			av_frame_free(&frame);
+			vaUnmapBuffer(vaDisplay, image.buf);
+			vaDestroyImage(vaDisplay, image.image_id);
 			av_frame_free(&rgbFrame);
-
-			std::this_thread::sleep_for(std::chrono::milliseconds((int)(1000.0 / fps)));
+			av_packet_unref(&packet);
 		} while (readResult == 0);
 
+		av_frame_free(&frame);
 		av_seek_frame(context, -1, 0, AVSEEK_FLAG_BACKWARD);
 	}
 
+	glDeleteTextures(1, &rgbTexture);
+	glDeleteVertexArrays(1, &VAO);
+
+	sws_freeContext(swsContext);
 	avformat_close_input(&context);
-	avcodec_close(codecCtx);
+	av_dict_free(&options);
+	close(drm_fd);
 }
 
 Window create_window(Display *display, const Window &rootWindow, const XRRMonitorInfo &monitorInfo)
@@ -256,8 +354,6 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
-	glClearColor(0.15, 0.15, 0.15, 1.0);
-	glClear(GL_COLOR_BUFFER_BIT);
 	load_and_render_video(display, window, wallpaperFile, monitorInfo.width, monitorInfo.height);
 
 	return 0;
