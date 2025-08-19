@@ -8,5 +8,7 @@ build
 # Qt
 .qt
 
+ffmpeg/
+
 # Program binary
 xanimated
