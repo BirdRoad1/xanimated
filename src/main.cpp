@@ -130,14 +130,6 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 		return;
 	}
 
-	printf("Your driver supports %d image formats:\n", num_formats);
-	for (int i = 0; i < num_formats; i++)
-	{
-		printf("Format %d: FourCC=0x%08x, bpp=%d\n",
-			   i, format_list[i].fourcc, format_list[i].bits_per_pixel);
-	}
-
-	// Setup Y texture
 	glBindTexture(GL_TEXTURE_2D, rgbTexture);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
