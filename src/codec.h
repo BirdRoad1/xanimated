@@ -6,14 +6,16 @@ extern "C"
 class Codec
 {
 private:
-	const AVCodec *codec;
-	AVCodecContext *codecCtx;
-	AVBufferRef *hw_device_ctx;
-	AVDictionary *opts;
+	const AVCodec *codec = NULL;
+	AVCodecContext *codecCtx = NULL;
+	AVBufferRef *hw_device_ctx = NULL;
+	AVDictionary *opts = NULL;
+	bool vaapi = false;
 
 public:
 	Codec(AVCodecParameters *codecpar);
 	~Codec();
 	const AVCodec *getCodec();
 	AVCodecContext *getCtx();
+	bool isVAAPI();
 };

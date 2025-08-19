@@ -33,11 +33,7 @@ Codec::Codec(AVCodecParameters *codecpar)
 		{
 			codec = avcodec_find_decoder_by_name("h264");
 			printf("Using vaapi h264!\n");
-		}
-		else if (codecpar->codec_id == AV_CODEC_ID_HEVC)
-		{
-			codec = avcodec_find_decoder_by_name("hevc");
-			printf("Using vaapi hevc!\n");
+			this->vaapi = true;
 		}
 	}
 	else
@@ -46,6 +42,8 @@ Codec::Codec(AVCodecParameters *codecpar)
 		codec = avcodec_find_decoder(codecpar->codec_id);
 	}
 
+	printf("Using codec: %s\n", codec->name);
+
 	if (codec == NULL || codec->id == AV_CODEC_ID_NONE)
 	{
 		printf("Failed to find suitable decoder\n");
@@ -53,8 +51,11 @@ Codec::Codec(AVCodecParameters *codecpar)
 	}
 
 	codecCtx = avcodec_alloc_context3(codec);
-	codecCtx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
-	codecCtx->get_format = get_hw_format;
+	if (hw_device_ctx != NULL)
+	{
+		codecCtx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
+		codecCtx->get_format = get_hw_format;
+	}
 	codecCtx->delay = 0;
 	codecCtx->thread_count = 1;
 
@@ -80,4 +81,9 @@ const AVCodec *Codec::getCodec()
 AVCodecContext *Codec::getCtx()
 {
 	return this->codecCtx;
+}
+
+bool Codec::isVAAPI()
+{
+	return this->vaapi;
 }

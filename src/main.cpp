@@ -108,25 +108,31 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 	auto shadersProgram = shaders.getProgram();
 
 	// open DRM device for VAAPI (usually /dev/dri/renderD128)
-	int drm_fd = open("/dev/dri/renderD128", O_RDWR);
-	if (drm_fd < 0)
+	VAImageFormat vaFormatList[100];
+	VADisplay vaDisplay;
+	int drm_fd = 0;
+	bool isVAAPI = codecWrapper.isVAAPI();
+	if (isVAAPI)
 	{
-		fprintf(stderr, "Failed to open DRM device\n");
-		return;
-	}
+		drm_fd = open("/dev/dri/renderD128", O_RDWR);
+		if (drm_fd < 0)
+		{
+			fprintf(stderr, "Failed to open DRM device\n");
+			return;
+		}
 
-	AVHWDeviceContext *hw_device_ctx1 = (AVHWDeviceContext *)codecCtx->hw_device_ctx->data;
-	AVVAAPIDeviceContext *vaapi_ctx = (AVVAAPIDeviceContext *)hw_device_ctx1->hwctx;
-	VADisplay vaDisplay = vaapi_ctx->display;
+		AVHWDeviceContext *hw_device_ctx1 = (AVHWDeviceContext *)codecCtx->hw_device_ctx->data;
+		AVVAAPIDeviceContext *vaapi_ctx = (AVVAAPIDeviceContext *)hw_device_ctx1->hwctx;
+		vaDisplay = vaapi_ctx->display;
 
-	VAImageFormat format_list[1000];
-	int num_formats;
-	VAStatus status = vaQueryImageFormats(vaDisplay, format_list, &num_formats);
+		int num_formats;
+		VAStatus status = vaQueryImageFormats(vaDisplay, vaFormatList, &num_formats);
 
-	if (status != VA_STATUS_SUCCESS)
-	{
-		printf("Can't even query formats! Driver issue. %d\n", status);
-		return;
+		if (status != VA_STATUS_SUCCESS)
+		{
+			printf("Can't even query formats! Driver issue. %d\n", status);
+			return;
+		}
 	}
 
 	glBindTexture(GL_TEXTURE_2D, rgbTexture);
@@ -155,13 +161,12 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 	while (true)
 	{
 		AVFrame *frame;
-		AVFrame* rgbFrame;
+		AVFrame *rgbFrame;
 		int frameRes;
 		VAImageFormat format;
 		VASurfaceID surfaceID;
 		VAImage image;
-		VAStatus createStatus;
-		VAStatus deriveStatus;
+		VAStatus status;
 		int swsHeight;
 		uint8_t *rgbArr;
 
@@ -208,40 +213,49 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 				goto cleanup;
 			}
 
-			format = format_list[0];
-			surfaceID = (VASurfaceID)(uintptr_t)frame->data[3];
-
-			createStatus = vaCreateImage(vaDisplay, &format, frame->width, frame->height, &image);
-			if (createStatus != VA_STATUS_SUCCESS)
+			if (isVAAPI)
 			{
-				printf("Failed to create VA image: %d\n", createStatus);
-				goto cleanup;
-			}
 
-			deriveStatus = vaGetImage(vaDisplay, surfaceID, 0, 0, frame->width, frame->height, image.image_id);
-			if (deriveStatus != VA_STATUS_SUCCESS)
+				format = vaFormatList[0];
+				surfaceID = (VASurfaceID)(uintptr_t)frame->data[3];
+
+				status = vaCreateImage(vaDisplay, &format, frame->width, frame->height, &image);
+				if (status != VA_STATUS_SUCCESS)
+				{
+					printf("Failed to create VA image: %d\n", status);
+					goto cleanup;
+				}
+
+				status = vaGetImage(vaDisplay, surfaceID, 0, 0, frame->width, frame->height, image.image_id);
+				if (status != VA_STATUS_SUCCESS)
+				{
+					printf("Failed to derive VAAPI image: %d - %s\n", status, vaErrorStr(status));
+					goto cleanup;
+				}
+
+				void *buffer;
+				status = vaMapBuffer(vaDisplay, image.buf, &buffer);
+				if (status != VA_STATUS_SUCCESS)
+				{
+					printf("Failed to map VAAPI image to buffer: %d - %s\n", status, vaErrorStr(status));
+					goto cleanup;
+				}
+
+				src_data[0] = (uint8_t *)buffer + image.offsets[0]; // Y plane
+				src_data[1] = (uint8_t *)buffer + image.offsets[1]; // UV plane
+				src_linesize[0] = image.pitches[0];
+				src_linesize[1] = image.pitches[1];
+
+				swsContext = sws_getCachedContext(swsContext, codecCtx->width, codecCtx->height, vaFormatToAV(image.format.fourcc), width, height, outputFormat, SWS_FAST_BILINEAR, NULL, NULL, NULL);
+				swsHeight = sws_scale(swsContext, src_data, src_linesize, 0, codecCtx->height,
+									  rgbFrame->data, rgbFrame->linesize);
+			}
+			else
 			{
-				printf("Failed to derive VAAPI image: %d - %s\n", deriveStatus, vaErrorStr(deriveStatus));
-				goto cleanup;
+				swsContext = sws_getCachedContext(swsContext, codecCtx->width, codecCtx->height, codecCtx->pix_fmt, width, height, outputFormat, SWS_FAST_BILINEAR, NULL, NULL, NULL);
+				swsHeight = sws_scale(swsContext, frame->data, frame->linesize, 0, codecCtx->height,
+									  rgbFrame->data, rgbFrame->linesize);
 			}
-
-			void *buffer;
-			status = vaMapBuffer(vaDisplay, image.buf, &buffer);
-			if (status != VA_STATUS_SUCCESS)
-			{
-				printf("Failed to map VAAPI image to buffer: %d - %s\n", deriveStatus, vaErrorStr(deriveStatus));
-				goto cleanup;
-			}
-
-			src_data[0] = (uint8_t *)buffer + image.offsets[0]; // Y plane
-			src_data[1] = (uint8_t *)buffer + image.offsets[1]; // UV plane
-			src_linesize[0] = image.pitches[0];
-			src_linesize[1] = image.pitches[1];
-
-			swsContext = sws_getCachedContext(swsContext, codecCtx->width, codecCtx->height, vaFormatToAV(image.format.fourcc), width, height, outputFormat, SWS_FAST_BILINEAR, NULL, NULL, NULL);
-
-			swsHeight = sws_scale(swsContext, src_data, src_linesize, 0, codecCtx->height,
-								  rgbFrame->data, rgbFrame->linesize);
 
 			rgbArr = rgbFrame->data[0];
 			glActiveTexture(GL_TEXTURE0);
@@ -254,8 +268,11 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 			std::this_thread::sleep_for(std::chrono::milliseconds((int)(1000.0 / fps)));
 
 		cleanup:
-			vaUnmapBuffer(vaDisplay, image.buf);
-			vaDestroyImage(vaDisplay, image.image_id);
+			if (isVAAPI)
+			{
+				vaUnmapBuffer(vaDisplay, image.buf);
+				vaDestroyImage(vaDisplay, image.image_id);
+			}
 			av_packet_unref(&packet);
 			av_frame_free(&rgbFrame);
 			av_frame_free(&frame);
