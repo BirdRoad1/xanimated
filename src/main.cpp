@@ -85,7 +85,7 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 
 	Codec codecWrapper(origin_par);
 	AVCodecContext *codecCtx = codecWrapper.getCtx();
-	const AVCodec* codec = codecWrapper.getCodec();
+	const AVCodec *codec = codecWrapper.getCodec();
 
 	if (codecCtx == nullptr)
 	{
@@ -149,21 +149,32 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 	glClearColor(0.15, 0.15, 0.15, 1.0);
 	glClear(GL_COLOR_BUFFER_BIT);
 
+	uint8_t *src_data[4] = {0};
+	int src_linesize[4] = {0};
+
 	while (true)
 	{
+		AVFrame *frame;
+		AVFrame* rgbFrame;
+		int frameRes;
+		VAImageFormat format;
+		VASurfaceID surfaceID;
+		VAImage image;
+		VAStatus createStatus;
+		VAStatus deriveStatus;
+		int swsHeight;
+		uint8_t *rgbArr;
+
 		time_t start = time(NULL);
 
 		AVPacket packet = {0};
 		int readResult = 0;
 		int packetsCnt = 0;
-		auto *frame = av_frame_alloc();
 
 		do
 		{
-			std::this_thread::sleep_for(std::chrono::milliseconds((int)(1000.0 / fps)));
-
-			auto *rgbFrame = av_frame_alloc();
-
+			frame = av_frame_alloc();
+			rgbFrame = av_frame_alloc();
 			rgbFrame->format = outputFormat;
 			rgbFrame->width = width;
 			rgbFrame->height = height;
@@ -173,55 +184,45 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 			readResult = av_read_frame(context, &packet);
 			if (readResult != 0)
 			{
-				av_packet_unref(&packet);
-				av_frame_free(&rgbFrame);
-				break;
+				printf("Failed to read frame: %d\n", readResult);
+				goto cleanup;
 			}
 
 			if (packet.stream_index != video_stream)
 			{
-				av_packet_unref(&packet);
-				av_frame_free(&rgbFrame);
-				break;
+				goto cleanup;
 			}
 
 			if (avcodec_send_packet(codecCtx, &packet) != 0)
 			{
 				printf("Failed to send packet!\n");
-				av_packet_unref(&packet);
-				av_frame_free(&rgbFrame);
-				break;
+				goto cleanup;
 			}
 
-			int frameRes;
 			if ((frameRes = avcodec_receive_frame(codecCtx, frame)) != 0)
 			{
-				av_packet_unref(&packet);
-				av_frame_free(&rgbFrame);
-				if (frameRes == AVERROR(EAGAIN))
+				if (frameRes != AVERROR(EAGAIN))
 				{
-					continue;
+					printf("Failed to receive frame! %d\n", frameRes);
 				}
-				printf("Failed to receive frame! %d\n", frameRes);
-				break;
+				goto cleanup;
 			}
 
-			VAImageFormat format = format_list[0];
-			VASurfaceID surfaceID = (VASurfaceID)(uintptr_t)frame->data[3];
+			format = format_list[0];
+			surfaceID = (VASurfaceID)(uintptr_t)frame->data[3];
 
-			VAImage image;
-			VAStatus createStatus = vaCreateImage(vaDisplay, &format, frame->width, frame->height, &image);
+			createStatus = vaCreateImage(vaDisplay, &format, frame->width, frame->height, &image);
 			if (createStatus != VA_STATUS_SUCCESS)
 			{
 				printf("Failed to create VA image: %d\n", createStatus);
-				break;
+				goto cleanup;
 			}
 
-			VAStatus deriveStatus = vaGetImage(vaDisplay, surfaceID, 0, 0, frame->width, frame->height, image.image_id);
+			deriveStatus = vaGetImage(vaDisplay, surfaceID, 0, 0, frame->width, frame->height, image.image_id);
 			if (deriveStatus != VA_STATUS_SUCCESS)
 			{
 				printf("Failed to derive VAAPI image: %d - %s\n", deriveStatus, vaErrorStr(deriveStatus));
-				break;
+				goto cleanup;
 			}
 
 			void *buffer;
@@ -229,11 +230,9 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 			if (status != VA_STATUS_SUCCESS)
 			{
 				printf("Failed to map VAAPI image to buffer: %d - %s\n", deriveStatus, vaErrorStr(deriveStatus));
-				break;
+				goto cleanup;
 			}
 
-			uint8_t *src_data[4] = {0};
-			int src_linesize[4] = {0};
 			src_data[0] = (uint8_t *)buffer + image.offsets[0]; // Y plane
 			src_data[1] = (uint8_t *)buffer + image.offsets[1]; // UV plane
 			src_linesize[0] = image.pitches[0];
@@ -241,10 +240,10 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 
 			swsContext = sws_getCachedContext(swsContext, codecCtx->width, codecCtx->height, vaFormatToAV(image.format.fourcc), width, height, outputFormat, SWS_FAST_BILINEAR, NULL, NULL, NULL);
 
-			int height = sws_scale(swsContext, src_data, src_linesize, 0, codecCtx->height,
-								   rgbFrame->data, rgbFrame->linesize);
+			swsHeight = sws_scale(swsContext, src_data, src_linesize, 0, codecCtx->height,
+								  rgbFrame->data, rgbFrame->linesize);
 
-			uint8_t *rgbArr = rgbFrame->data[0];
+			rgbArr = rgbFrame->data[0];
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, rgbTexture);
 			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rgbArr);
@@ -252,13 +251,16 @@ void load_and_render_video(Display *display, const Window &window, const char *w
 			glDrawArrays(GL_TRIANGLES, 0, 3);
 			glXSwapBuffers(display, window);
 
+			std::this_thread::sleep_for(std::chrono::milliseconds((int)(1000.0 / fps)));
+
+		cleanup:
 			vaUnmapBuffer(vaDisplay, image.buf);
 			vaDestroyImage(vaDisplay, image.image_id);
-			av_frame_free(&rgbFrame);
 			av_packet_unref(&packet);
+			av_frame_free(&rgbFrame);
+			av_frame_free(&frame);
 		} while (readResult == 0);
 
-		av_frame_free(&frame);
 		av_seek_frame(context, -1, 0, AVSEEK_FLAG_BACKWARD);
 	}
 
