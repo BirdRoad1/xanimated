@@ -9,7 +9,7 @@ Tested on Debian 12 using i3 WM.
 ### Dependencies
 
 ```bash
-sudo apt install libx11-dev libavformat-dev libglew-dev libswscale-dev libxrandr-dev
+sudo apt install libx11-dev libavformat-dev libglew-dev libswscale-dev libxrandr-dev libgtkmm-3.0-dev libgtk-3-dev
 ```
 
 ### Compiling ffmpeg

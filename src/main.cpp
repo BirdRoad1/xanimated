@@ -1,3 +1,4 @@
+#include <gtk/gtk.h>
 #include <X11/Xlib.h>
 #include <GL/glew.h>
 #include <GL/glx.h>
@@ -13,14 +14,13 @@
 #include <va/va_x11.h>
 #include <va/va_drmcommon.h>
 #include "codec.h"
+#include <string.h>
 
 extern "C"
 {
 #include <libavformat/avformat.h>
-#include <libavcodec/avcodec.h>
 #include <libavcodec/vaapi_decode.h>
 #include <libswscale/swscale.h>
-#include <libavutil/pixdesc.h>
 }
 
 #include "av_err2str_fix.h"
@@ -48,16 +48,16 @@ enum AVPixelFormat vaFormatToAV(uint32_t fourcc)
 	return src_format;
 }
 
-void load_and_render_video(Display *display, const Window &window, const char *wallpaperFile, int width, int height)
+void load_and_render_video(Display *display, const Window &window, const std::string &wallpaperFile, int width, int height)
 {
 	AVFormatContext *context = NULL;
 	AVDictionary *options = NULL;
-
-	int result = avformat_open_input(&context, wallpaperFile, nullptr, &options);
+	av_dict_set(&options, "rtbufsize", "1M", 0); // Example: 50MB buffer
+	int result = avformat_open_input(&context, wallpaperFile.c_str(), nullptr, &options);
 
 	if (result != 0)
 	{
-		printf("Failed to load file %s: %s\n", wallpaperFile, av_err2str(result));
+		printf("Failed to load file %s: %s\n", wallpaperFile.c_str(), av_err2str(result));
 		return;
 	}
 
@@ -306,13 +306,41 @@ Window create_window(Display *display, const Window &rootWindow, const XRRMonito
 
 int main(int argc, char *argv[])
 {
+	gtk_init(&argc, &argv);
+	std::string wallpaperFile;
+
 	if (argc < 2)
 	{
-		printf("Usage: xanimated FILE [monitor]\n");
-		return EXIT_FAILURE;
+
+		GtkWidget *fileDialog = gtk_file_chooser_dialog_new("File picker", 0, GTK_FILE_CHOOSER_ACTION_OPEN, // Action (OPEN, SAVE, SELECT_FOLDER)
+															"_Cancel", GTK_RESPONSE_CANCEL,					// Cancel button
+															"_Open", GTK_RESPONSE_ACCEPT,					// Open button
+															NULL);
+		gint res = gtk_dialog_run(GTK_DIALOG(fileDialog));
+		if (res == GTK_RESPONSE_ACCEPT)
+		{
+			char *filename;
+			GtkFileChooser *chooser = GTK_FILE_CHOOSER(fileDialog);
+			wallpaperFile = std::string(strdup(gtk_file_chooser_get_filename(chooser)));
+			// Use the filename
+			g_free(filename); // Free the allocated string
+			gtk_widget_destroy(fileDialog);
+			while (gtk_events_pending())
+			{
+				gtk_main_iteration();
+			}
+		}
+		else
+		{
+			printf("Usage: xanimated FILE [monitor]\n");
+			return EXIT_FAILURE;
+		}
+	}
+	else
+	{
+		wallpaperFile = std::string(argv[1]);
 	}
 
-	const char *wallpaperFile = argv[1];
 	int iMonitor = 0;
 
 	if (argc >= 3)
@@ -364,6 +392,5 @@ int main(int argc, char *argv[])
 	}
 
 	load_and_render_video(display, window, wallpaperFile, monitorInfo.width, monitorInfo.height);
-
 	return 0;
 }
